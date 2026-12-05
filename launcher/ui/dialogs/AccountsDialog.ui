@@ -464,10 +464,10 @@
                  </sizepolicy>
                 </property>
                 <property name="text">
-                 <string notr="true">Add Local Account</string>
+                 <string>Add Local Account</string>
                 </property>
-                <property name="icon">
-                 <iconset theme="list-add"/>
+                <property name="toolButtonStyle">
+                 <enum>Qt::ToolButtonTextOnly</enum>
                 </property>
                </widget>
               </item>
@@ -480,10 +480,10 @@
                  </sizepolicy>
                 </property>
                 <property name="text">
-                 <string notr="true">Add Ely.by Account</string>
+                 <string>Add Ely.by Account</string>
                 </property>
-                <property name="icon">
-                 <iconset theme="list-add"/>
+                <property name="toolButtonStyle">
+                 <enum>Qt::ToolButtonTextOnly</enum>
                 </property>
                </widget>
               </item>
