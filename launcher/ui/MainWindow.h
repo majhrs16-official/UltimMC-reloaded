@@ -24,15 +24,19 @@
 #include "BaseInstance.h"
 #include "minecraft/auth/MinecraftAccount.h"
 #include "net/NetJob.h"
-#include "updater/GoUpdate.h"
 
 class LaunchController;
+namespace UpdaterV2 {
+    struct CheckResult;
+    enum class Tier;
+}
 class NewsChecker;
 class NotificationChecker;
 class QToolButton;
 class InstanceProxyModel;
 class LabeledToolButton;
 class QLabel;
+class QSlider;
 class MinecraftLauncher;
 class BaseProfilerFactory;
 class InstanceView;
@@ -53,7 +57,9 @@ public:
     void closeEvent(QCloseEvent *event) override;
     void changeEvent(QEvent * event) override;
 
-    void checkInstancePathForProblems();
+    // The warnings about the instance folder, then the automatic update check. Run from the
+    // main event loop: an update ends with qApp->quit(), which does nothing before it runs.
+    void startupChecks();
 
     void updatesAllowedChanged(bool allowed);
 
@@ -166,8 +172,6 @@ private slots:
 
     void startTask(Task *task);
 
-    void updateAvailable(GoUpdate::Status status);
-
     void updateNotAvailable();
 
     void notificationsChanged();
@@ -180,10 +184,10 @@ private slots:
 
     void updateNewsLabel();
 
-    /*!
-     * Runs the DownloadTask and installs updates.
-     */
-    void downloadUpdates(GoUpdate::Status status);
+    // updater v2: what a check found, and downloading and installing it
+
+    void updateCheckedV2(const UpdaterV2::CheckResult &result);
+    void downloadUpdateV2(const UpdaterV2::CheckResult &result);
 
     void konamiTriggered();
 
@@ -195,9 +199,15 @@ private:
     void addInstance(QString url = QString());
     void activateInstance(InstancePtr instance);
     void setCatBackground(bool enabled);
+    /// The instance icons' size, one of ICON_SIZES by its place there; saved
+    void setIconSizeStep(int step);
     void updateInstanceToolIcon(QString new_icon);
     void setSelectedInstanceById(const QString &id);
     void updateStatusCenter();
+    void checkInstancePathForProblems();
+    void autoCheckForUpdates();
+    // updater v2's tier, from the settings
+    UpdaterV2::Tier updateTier();
 
     void runModalTask(Task *task);
     void instanceFromInstanceTask(InstanceTask *task);
@@ -212,6 +222,10 @@ private:
     QToolButton *newsLabel = nullptr;
     QLabel *m_statusLeft = nullptr;
     QLabel *m_statusCenter = nullptr;
+    // the version and platform, so they show in users' screenshots
+    QLabel *m_statusVersion = nullptr;
+    QLabel *m_zoomLabel = nullptr;
+    QSlider *m_zoom = nullptr;
     QMenu *accountMenu = nullptr;
     QToolButton *accountMenuButton = nullptr;
     KonamiCode * secretEventFilter = nullptr;

@@ -21,7 +21,7 @@ public:
 
 public slots:
     virtual void perform() = 0;
-    virtual void rehydrate() = 0;
+    virtual void rehydrate() {}
 
 signals:
     void finished(AccountTaskState resultingState, QString message);

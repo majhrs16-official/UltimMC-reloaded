@@ -29,6 +29,7 @@
 #include "Usable.h"
 #include "AccountData.h"
 #include "QObjectPtr.h"
+#include "skins/SkinTypes.h"
 
 #include "providers/BaseAuthProvider.h"
 
@@ -46,13 +47,12 @@ Q_DECLARE_METATYPE(MinecraftAccountPtr)
  * but we might as well add some things for it in MultiMC right now so
  * we don't have to rip the code to pieces to add it later.
  */
-// Defined in providers/BaseAuthProvider.h
-//struct AccountProfile
-//{
-    //QString id;
-    //QString name;
-    //bool legacy;
-//};
+struct AccountProfile
+{
+    QString id;
+    QString name;
+    bool legacy;
+};
 
 /**
  * Object that stores information about a certain Mojang account.
@@ -102,6 +102,10 @@ public: /* manipulation */
 
     shared_qobject_ptr<AccountTask> refresh();
 
+    shared_qobject_ptr<AccountTask> createMinecraftProfile(const QString& profileName);
+
+    shared_qobject_ptr<AccountTask> setSkin(Skins::Model model, QByteArray texture, const QString& capeUUID);
+
     shared_qobject_ptr<AccountTask> currentTask();
 
 public: /* queries */
@@ -124,6 +128,14 @@ public: /* queries */
 
     QString mojangUserName() const {
         return data.userName();
+    }
+
+    QString gamerTag() const {
+        return data.gamerTag();
+    }
+
+    QString xid() const {
+        return data.xid();
     }
 
     QString accessToken() const {
@@ -162,21 +174,17 @@ public: /* queries */
                 if(data.legacy) {
                     return "legacy";
                 }
-                return data.provider->displayName();
+                return data.provider ? data.provider->displayName() : QStringLiteral("mojang");
             }
-            break;
             case AccountType::MSA: {
                 return "msa";
             }
-            break;
             case AccountType::Local: {
                 return "local";
             }
-            break;
             case AccountType::Elyby: {
                 return "elyby";
             }
-            break;
             default: {
                 return "unknown";
             }
@@ -185,8 +193,14 @@ public: /* queries */
 
     QPixmap getFace() const;
 
+    QByteArray getSkin() const;
+    QString getCurrentCape() const;
+    Skins::Model getSkinModel() const;
+
+
     //! Returns the current state of the account
     AccountState accountState() const;
+    QString accountStateText() const;
 
     AccountData * accountData() {
         return &data;
@@ -200,6 +214,9 @@ public: /* queries */
         return data.lastError();
     }
 
+    void updateCapeCache() const;
+
+    void replaceDataWith(MinecraftAccountPtr other);
 signals:
     /**
      * This signal is emitted when the account changes

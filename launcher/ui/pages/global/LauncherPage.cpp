@@ -19,18 +19,15 @@
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QDir>
-#include <QTextCharFormat>
-
-#include "updater/UpdateChecker.h"
 
 #include "settings/SettingsObject.h"
 #include <FileSystem.h>
 #include "Application.h"
-#include "BuildConfig.h"
-#include "ui/themes/ITheme.h"
 
 #include <QApplication>
 #include <QProcess>
+#include <DesktopServices.h>
+#include "DesktopIntegration.h"
 
 // FIXME: possibly move elsewhere
 enum InstSortMode
@@ -44,31 +41,12 @@ enum InstSortMode
 LauncherPage::LauncherPage(QWidget *parent) : QWidget(parent), ui(new Ui::LauncherPage)
 {
     ui->setupUi(this);
-    auto origForeground = ui->fontPreview->palette().color(ui->fontPreview->foregroundRole());
-    auto origBackground = ui->fontPreview->palette().color(ui->fontPreview->backgroundRole());
-    m_colors.reset(new LogColorCache(origForeground, origBackground));
 
     ui->sortingModeGroup->setId(ui->sortByNameBtn, Sort_Name);
     ui->sortingModeGroup->setId(ui->sortLastLaunchedBtn, Sort_LastLaunch);
 
-    defaultFormat = new QTextCharFormat(ui->fontPreview->currentCharFormat());
-
     m_languageModel = APPLICATION->translations();
     loadSettings();
-
-    // Updater
-    if(!BuildConfig.UPDATER_ENABLED)
-    {
-        ui->updateSettingsBox->setHidden(true);
-    }
-
-    // Analytics
-    if(BuildConfig.ANALYTICS_ID.isEmpty())
-    {
-        ui->tabWidget->removeTab(ui->tabWidget->indexOf(ui->analyticsTab));
-    }
-    connect(ui->fontSizeBox, SIGNAL(valueChanged(int)), SLOT(refreshFontPreview()));
-    connect(ui->consoleFont, SIGNAL(currentFontChanged(QFont)), SLOT(refreshFontPreview()));
 
     //move mac data button
     QFile file(QDir::current().absolutePath() + "/dontmovemacdata");
@@ -81,7 +59,6 @@ LauncherPage::LauncherPage(QWidget *parent) : QWidget(parent), ui(new Ui::Launch
 LauncherPage::~LauncherPage()
 {
     delete ui;
-    delete defaultFormat;
 }
 
 bool LauncherPage::apply()
@@ -121,6 +98,11 @@ void LauncherPage::on_instDirBrowseBtn_clicked()
         }
     }
 }
+void LauncherPage::on_instDirOpenBtn_clicked()
+{
+    DesktopServices::openDirectory(ui->instDirTextBox->text());
+}
+
 
 void LauncherPage::on_iconsDirBrowseBtn_clicked()
 {
@@ -133,6 +115,11 @@ void LauncherPage::on_iconsDirBrowseBtn_clicked()
         ui->iconsDirTextBox->setText(cooked_dir);
     }
 }
+void LauncherPage::on_iconsDirOpenBtn_clicked()
+{
+    DesktopServices::openDirectory(ui->iconsDirTextBox->text());
+}
+
 void LauncherPage::on_modsDirBrowseBtn_clicked()
 {
     QString raw_dir = QFileDialog::getExistingDirectory(this, tr("Mods Folder"), ui->modsDirTextBox->text());
@@ -144,6 +131,27 @@ void LauncherPage::on_modsDirBrowseBtn_clicked()
         ui->modsDirTextBox->setText(cooked_dir);
     }
 }
+void LauncherPage::on_modsDirOpenBtn_clicked()
+{
+    DesktopServices::openDirectory(ui->modsDirTextBox->text());
+}
+
+void LauncherPage::on_skinsDirBrowseBtn_clicked()
+{
+    QString raw_dir = QFileDialog::getExistingDirectory(this, tr("Skins Folder"), ui->skinsDirTextBox->text());
+
+    // do not allow current dir - it's dirty. Do not allow dirs that don't exist
+    if (!raw_dir.isEmpty() && QDir(raw_dir).exists())
+    {
+        QString cooked_dir = FS::NormalizePath(raw_dir);
+        ui->skinsDirTextBox->setText(cooked_dir);
+    }
+}
+void LauncherPage::on_skinsDirOpenBtn_clicked()
+{
+    DesktopServices::openDirectory(ui->skinsDirTextBox->text());
+}
+
 void LauncherPage::on_migrateDataFolderMacBtn_clicked()
 {
     QFile file(QDir::current().absolutePath() + "/dontmovemacdata");
@@ -156,67 +164,19 @@ void LauncherPage::applySettings()
 {
     auto s = APPLICATION->settings();
 
+    s->set("ApplicationsMenuEntry", ui->applicationsMenuCheck->isChecked());
+    DesktopIntegration::update(APPLICATION->root(), ui->applicationsMenuCheck->isChecked());
+
     if (ui->resetNotificationsBtn->isChecked())
     {
         s->set("ShownNotifications", QString());
-    }
-
-    // Updates
-    s->set("AutoUpdate", ui->autoUpdateCheckBox->isChecked());
-    auto original = s->get("IconTheme").toString();
-    //FIXME: make generic
-    switch (ui->themeComboBox->currentIndex())
-    {
-    case 1:
-        s->set("IconTheme", "pe_dark");
-        break;
-    case 2:
-        s->set("IconTheme", "pe_light");
-        break;
-    case 3:
-        s->set("IconTheme", "pe_blue");
-        break;
-    case 4:
-        s->set("IconTheme", "pe_colored");
-        break;
-    case 5:
-        s->set("IconTheme", "OSX");
-        break;
-    case 6:
-        s->set("IconTheme", "iOS");
-        break;
-    case 7:
-        s->set("IconTheme", "flat");
-        break;
-    case 8:
-        s->set("IconTheme", "custom");
-        break;
-    case 0:
-    default:
-        s->set("IconTheme", "multimc");
-        break;
-    }
-
-    if(original != s->get("IconTheme"))
-    {
-        APPLICATION->setIconTheme(s->get("IconTheme").toString());
-    }
-
-    auto originalAppTheme = s->get("ApplicationTheme").toString();
-    auto newAppTheme = ui->themeComboBoxColors->currentData().toString();
-    if(originalAppTheme != newAppTheme)
-    {
-        s->set("ApplicationTheme", newAppTheme);
-        APPLICATION->setApplicationTheme(newAppTheme, false);
+        s->set("ConfirmLogClear", true);
     }
 
     // Console settings
     s->set("ShowConsole", ui->showConsoleCheck->isChecked());
     s->set("AutoCloseConsole", ui->autoCloseConsoleCheck->isChecked());
     s->set("ShowConsoleOnError", ui->showConsoleErrorCheck->isChecked());
-    QString consoleFontFamily = ui->consoleFont->currentFont().family();
-    s->set("ConsoleFont", consoleFontFamily);
-    s->set("ConsoleFontSize", ui->fontSizeBox->value());
     s->set("ConsoleMaxLines", ui->lineLimitSpinBox->value());
     s->set("ConsoleOverflowStop", ui->checkStopLogging->checkState() != Qt::Unchecked);
 
@@ -225,6 +185,7 @@ void LauncherPage::applySettings()
     s->set("InstanceDir", ui->instDirTextBox->text());
     s->set("CentralModsDir", ui->modsDirTextBox->text());
     s->set("IconsDir", ui->iconsDirTextBox->text());
+    s->set("SkinsDir", ui->skinsDirTextBox->text());
 
     auto sortMode = (InstSortMode)ui->sortingModeGroup->checkedId();
     switch (sortMode)
@@ -237,88 +198,15 @@ void LauncherPage::applySettings()
         s->set("InstSortMode", "Name");
         break;
     }
-
-    // Analytics
-    if(!BuildConfig.ANALYTICS_ID.isEmpty())
-    {
-        s->set("Analytics", ui->analyticsCheck->isChecked());
-    }
 }
 void LauncherPage::loadSettings()
 {
     auto s = APPLICATION->settings();
-    // Updates
-    ui->autoUpdateCheckBox->setChecked(s->get("AutoUpdate").toBool());
-    //FIXME: make generic
-    auto theme = s->get("IconTheme").toString();
-    if (theme == "pe_dark")
-    {
-        ui->themeComboBox->setCurrentIndex(1);
-    }
-    else if (theme == "pe_light")
-    {
-        ui->themeComboBox->setCurrentIndex(2);
-    }
-    else if (theme == "pe_blue")
-    {
-        ui->themeComboBox->setCurrentIndex(3);
-    }
-    else if (theme == "pe_colored")
-    {
-        ui->themeComboBox->setCurrentIndex(4);
-    }
-    else if (theme == "OSX")
-    {
-        ui->themeComboBox->setCurrentIndex(5);
-    }
-    else if (theme == "iOS")
-    {
-        ui->themeComboBox->setCurrentIndex(6);
-    }
-    else if (theme == "flat")
-    {
-        ui->themeComboBox->setCurrentIndex(7);
-    }
-    else if (theme == "custom")
-    {
-        ui->themeComboBox->setCurrentIndex(8);
-    }
-    else
-    {
-        ui->themeComboBox->setCurrentIndex(0);
-    }
-
-    {
-        auto currentTheme = s->get("ApplicationTheme").toString();
-        auto themes = APPLICATION->getValidApplicationThemes();
-        int idx = 0;
-        for(auto &theme: themes)
-        {
-            ui->themeComboBoxColors->addItem(theme->name(), theme->id());
-            if(currentTheme == theme->id())
-            {
-                ui->themeComboBoxColors->setCurrentIndex(idx);
-            }
-            idx++;
-        }
-    }
-
     // Console settings
+
     ui->showConsoleCheck->setChecked(s->get("ShowConsole").toBool());
     ui->autoCloseConsoleCheck->setChecked(s->get("AutoCloseConsole").toBool());
     ui->showConsoleErrorCheck->setChecked(s->get("ShowConsoleOnError").toBool());
-    QString fontFamily = APPLICATION->settings()->get("ConsoleFont").toString();
-    QFont consoleFont(fontFamily);
-    ui->consoleFont->setCurrentFont(consoleFont);
-
-    bool conversionOk = true;
-    int fontSize = APPLICATION->settings()->get("ConsoleFontSize").toInt(&conversionOk);
-    if(!conversionOk)
-    {
-        fontSize = 11;
-    }
-    ui->fontSizeBox->setValue(fontSize);
-    refreshFontPreview();
     ui->lineLimitSpinBox->setValue(s->get("ConsoleMaxLines").toInt());
     ui->checkStopLogging->setChecked(s->get("ConsoleOverflowStop").toBool());
 
@@ -326,6 +214,7 @@ void LauncherPage::loadSettings()
     ui->instDirTextBox->setText(s->get("InstanceDir").toString());
     ui->modsDirTextBox->setText(s->get("CentralModsDir").toString());
     ui->iconsDirTextBox->setText(s->get("IconsDir").toString());
+    ui->skinsDirTextBox->setText(s->get("SkinsDir").toString());
 
     QString sortMode = s->get("InstSortMode").toString();
 
@@ -338,44 +227,49 @@ void LauncherPage::loadSettings()
         ui->sortByNameBtn->setChecked(true);
     }
 
-    // Analytics
-    if(!BuildConfig.ANALYTICS_ID.isEmpty())
-    {
-        ui->analyticsCheck->setChecked(s->get("Analytics").toBool());
-    }
+    ui->applicationsMenuCheck->setChecked(s->get("ApplicationsMenuEntry").toBool());
+    showApplicationsMenu();
 }
 
-void LauncherPage::refreshFontPreview()
+void LauncherPage::showApplicationsMenu()
 {
-    int fontSize = ui->fontSizeBox->value();
-    QString fontFamily = ui->consoleFont->currentFont().family();
-    ui->fontPreview->clear();
-    defaultFormat->setFont(QFont(fontFamily, fontSize));
+    const auto status = DesktopIntegration::status(APPLICATION->root());
+    ui->applicationsMenuBox->setVisible(status.state != DesktopIntegration::State::Unsupported);
+    bool usable = status.state == DesktopIntegration::State::Ours || status.state == DesktopIntegration::State::Other;
+    QString text;
+    switch (status.state)
     {
-        QTextCharFormat format(*defaultFormat);
-        format.setForeground(m_colors->getFront(MessageLevel::Error));
-        // append a paragraph/line
-        auto workCursor = ui->fontPreview->textCursor();
-        workCursor.movePosition(QTextCursor::End);
-        workCursor.insertText(tr("[Something/ERROR] A spooky error!"), format);
-        workCursor.insertBlock();
+    case DesktopIntegration::State::Unsupported:
+        break;
+    case DesktopIntegration::State::Unavailable:
+        text = status.why;
+        break;
+    case DesktopIntegration::State::Packaged:
+        text = tr("MultiMC is installed as a package here: the package provides its applications menu entry.");
+        break;
+    case DesktopIntegration::State::Ours:
+        text = ui->applicationsMenuCheck->isChecked()
+            ? tr("The applications menu starts this copy of MultiMC.")
+            : tr("MultiMC is hidden from the applications menu. Its entry stays, to give MultiMC's windows their icon.");
+        break;
+    case DesktopIntegration::State::Other:
+        text = status.other.isEmpty()
+            ? tr("The applications menu has an entry for MultiMC that MultiMC didn't make. It is left as it is.")
+            : tr("The applications menu starts another copy of MultiMC, in %1.").arg(status.other);
+        break;
     }
-    {
-        QTextCharFormat format(*defaultFormat);
-        format.setForeground(m_colors->getFront(MessageLevel::Message));
-        // append a paragraph/line
-        auto workCursor = ui->fontPreview->textCursor();
-        workCursor.movePosition(QTextCursor::End);
-        workCursor.insertText(tr("[Test/INFO] A harmless message..."), format);
-        workCursor.insertBlock();
-    }
-    {
-        QTextCharFormat format(*defaultFormat);
-        format.setForeground(m_colors->getFront(MessageLevel::Warning));
-        // append a paragraph/line
-        auto workCursor = ui->fontPreview->textCursor();
-        workCursor.movePosition(QTextCursor::End);
-        workCursor.insertText(tr("[Something/WARN] A not so spooky warning."), format);
-        workCursor.insertBlock();
-    }
+    ui->applicationsMenuCheck->setEnabled(usable);
+    ui->applicationsMenuLabel->setText(text);
+    ui->applicationsMenuUseThisBtn->setVisible(usable && status.state == DesktopIntegration::State::Other);
+}
+
+void LauncherPage::on_applicationsMenuCheck_toggled(bool)
+{
+    showApplicationsMenu();
+}
+
+void LauncherPage::on_applicationsMenuUseThisBtn_clicked()
+{
+    DesktopIntegration::takeOver(APPLICATION->root(), ui->applicationsMenuCheck->isChecked());
+    showApplicationsMenu();
 }

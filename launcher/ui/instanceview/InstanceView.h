@@ -28,7 +28,10 @@ struct InstanceViewRoles
     {
         GroupRole = Qt::UserRole,
         ProgressValueRole,
-        ProgressMaximumRole
+        ProgressMaximumRole,
+        // theme icon names to draw on an item's icon as badges, for items that aren't
+        // instances (QStringList)
+        BadgesRole
     };
 };
 
@@ -49,6 +52,15 @@ public:
 
     /// return geometry rectangle occupied by the specified model item
     QRect geometryRect(const QModelIndex &index) const;
+
+    /**
+     * A picture behind the instances, staying put as they scroll (the cat); a null pixmap for
+     * none. Placed by alignment (an edge or a corner, or centred) margin pixels from the edges
+     * it is aligned to; smaller, keeping its proportions, where the view is too small for it,
+     * never larger. Painted by the view, not a stylesheet: one on the view would keep the
+     * palette of the theme it was set in, and draw the labels differently.
+     */
+    void setBackground(const QPixmap &pixmap, Qt::Alignment alignment = Qt::AlignRight | Qt::AlignBottom, int margin = 0);
     /// return visual rectangle occupied by the specified model item
     virtual QRect visualRect(const QModelIndex &index) const override;
     /// get the model index at the specified visual point
@@ -69,6 +81,8 @@ public:
     {
         return m_spacing;
     };
+    /// How wide an item is, for icons of this size: at least room for a short name
+    static int itemWidthFor(int iconSize);
 
 public slots:
     virtual void updateGeometries() override;
@@ -83,6 +97,8 @@ protected slots:
 
 signals:
     void droppedURLs(QList<QUrl> urls);
+    /// Ctrl and the mouse wheel: bigger (positive) or smaller icons, by steps
+    void zoomRequested(int steps);
     void groupStateChanged(QString group, bool collapsed);
 
 protected:
@@ -91,6 +107,8 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void leaveEvent(QEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
 
@@ -115,7 +133,6 @@ private:
     int m_bottomMargin = 5;
     int m_categoryMargin = 5;
     int m_spacing = 5;
-    int m_itemWidth = 100;
     int m_currentItemsPerRow = -1;
     int m_currentCursorColumn= -1;
     mutable QCache<int, QRect> geometryCache;
@@ -127,6 +144,11 @@ private:
     VisualGroup *m_pressedCategory;
     QItemSelectionModel::SelectionFlag m_ctrlDragSelectionFlag;
     QPoint m_lastDragPosition;
+    QPixmap m_background;
+    Qt::Alignment m_backgroundAlignment = Qt::AlignRight | Qt::AlignBottom;
+    int m_backgroundMargin = 0;
+    // the item under the mouse, drawn hovered
+    QPersistentModelIndex m_hovered;
 
     VisualGroup *category(const QModelIndex &index) const;
     VisualGroup *category(const QString &cat) const;
@@ -140,6 +162,7 @@ private:
 
 private: /* methods */
     int itemWidth() const;
+    void setHovered(const QModelIndex &index);
     int calculateItemsPerRow() const;
     int verticalScrollToValue(const QModelIndex &index, const QRect &rect, QListView::ScrollHint hint) const;
     QPixmap renderToPixmap(const QModelIndexList &indices, QRect *r) const;

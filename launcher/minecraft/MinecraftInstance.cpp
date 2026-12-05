@@ -149,11 +149,6 @@ void MinecraftInstance::saveNow()
     m_components->saveNow();
 }
 
-QString MinecraftInstance::typeName() const
-{
-    return "Minecraft";
-}
-
 std::shared_ptr<PackProfile> MinecraftInstance::getPackProfile() const
 {
     return m_components;
@@ -276,7 +271,8 @@ QDir MinecraftInstance::versionsPath() const
 QStringList MinecraftInstance::getClassPath() const
 {
     QStringList jars, nativeJars;
-    auto javaArchitecture = settings()->get("JavaArchitecture").toString();
+    auto javaArchitectureStr = settings()->get("JavaArchitecture").toString();
+    Sys::Architecture javaArchitecture = Sys::Architecture::deserialize(javaArchitectureStr);
     auto profile = m_components->getProfile();
     profile->getLibraryFiles(javaArchitecture, jars, nativeJars, getLocalLibraryPath(), binRoot());
     return jars;
@@ -291,7 +287,8 @@ QString MinecraftInstance::getMainClass() const
 QStringList MinecraftInstance::getNativeJars() const
 {
     QStringList jars, nativeJars;
-    auto javaArchitecture = settings()->get("JavaArchitecture").toString();
+    auto javaArchitectureStr = settings()->get("JavaArchitecture").toString();
+    Sys::Architecture javaArchitecture = Sys::Architecture::deserialize(javaArchitectureStr);
     auto profile = m_components->getProfile();
     profile->getLibraryFiles(javaArchitecture, jars, nativeJars, getLocalLibraryPath(), binRoot());
     return nativeJars;
@@ -322,7 +319,7 @@ QStringList MinecraftInstance::javaArguments() const
     // OSX dock icon and name
 #ifdef Q_OS_MAC
     args << "-Xdock:icon=icon.png";
-    args << QString("-Xdock:name=\"%1\"").arg(windowTitle());
+    args << QString("-Xdock:name=%1").arg(windowTitle());
 #endif
     auto traits_ = traits();
     // HACK: fix issues on macOS with 1.13 snapshots
@@ -333,6 +330,45 @@ QStringList MinecraftInstance::javaArguments() const
         args << QString("-XstartOnFirstThread");
     }
 #endif
+
+    bool user_has_shadow_pages = false;
+    for(auto & arg: args)
+    {
+        if(arg.contains("-XX:StackShadowPages="))
+        {
+            user_has_shadow_pages = true;
+            break;
+        }
+    }
+    if(!user_has_shadow_pages)
+    {
+        bool has_shadow_pages = false;
+        int shadow_pages_size = 32;
+        for(const auto &item: traits_)
+        {
+            auto parts = item.split(QChar('='));
+            if(parts.size() != 2)
+            {
+                continue;
+            }
+            if(parts[0] != "StackShadowPages")
+            {
+                continue;
+            }
+            bool ok = true;
+            int value = parts[1].toInt(&ok, 10);
+            if(!ok)
+            {
+                continue;
+            }
+            shadow_pages_size = value;
+            has_shadow_pages = true;
+        }
+        if(has_shadow_pages)
+        {
+            args << QString("-XX:StackShadowPages=%1").arg(shadow_pages_size);
+        }
+    }
 
     // HACK: Stupid hack for Intel drivers. See: https://mojang.atlassian.net/browse/MCL-767
 #ifdef Q_OS_WIN32
@@ -362,6 +398,14 @@ QStringList MinecraftInstance::javaArguments() const
         {
             args << QString("-XX:PermSize=%1m").arg(permgen);
         }
+    }
+
+    // CVE-2026-114938: the AVX-512 Base64 decoder intrinsic writes out of bounds on malformed input.
+    // The flag exists since Java 9; Java 8 refuses to start with it (and has no such intrinsic).
+    // It comes after the custom args, so it also wins over them.
+    if(javaVersion.major() >= 9)
+    {
+        args << "-XX:-UseBASE64Intrinsics";
     }
 
     args << "-Duser.language=en";
@@ -556,7 +600,8 @@ QString MinecraftInstance::createLaunchScript(AuthSessionPtr session, QuickPlayT
     // libraries and class path.
     {
         QStringList jars, nativeJars;
-        auto javaArchitecture = settings()->get("JavaArchitecture").toString();
+        auto javaArchitectureStr = settings()->get("JavaArchitecture").toString();
+        Sys::Architecture javaArchitecture = Sys::Architecture::deserialize(javaArchitectureStr);
         profile->getLibraryFiles(javaArchitecture, jars, nativeJars, getLocalLibraryPath(), binRoot());
         for(auto file: jars)
         {
@@ -613,7 +658,8 @@ QStringList MinecraftInstance::verboseDescription(AuthSessionPtr session, QuickP
     {
         out << "Libraries:";
         QStringList jars, nativeJars;
-        auto javaArchitecture = settings->get("JavaArchitecture").toString();
+        auto javaArchitectureStr = settings->get("JavaArchitecture").toString();
+        Sys::Architecture javaArchitecture = Sys::Architecture::deserialize(javaArchitectureStr);
         profile->getLibraryFiles(javaArchitecture, jars, nativeJars, getLocalLibraryPath(), binRoot());
         auto printLibFile = [&](const QString & path)
         {
@@ -812,7 +858,7 @@ QString MinecraftInstance::getStatusbarDescription()
     }
 
     QString description;
-    description.append(tr("Minecraft %1 (%2)").arg(m_components->getComponentVersion("net.minecraft")).arg(typeName()));
+    description.append(tr("Minecraft %1").arg(m_components->getComponentVersion("net.minecraft")));
     if(m_settings->get("ShowGameTime").toBool())
     {
         if (lastTimePlayed() > 0) {
@@ -860,7 +906,13 @@ shared_qobject_ptr<LaunchTask> MinecraftInstance::createLaunchTask(AuthSessionPt
     auto process = LaunchTask::create(std::dynamic_pointer_cast<MinecraftInstance>(shared_from_this()));
     auto pptr = process.get();
 
+    // the instance's icon for the game (the macOS Dock, the legacy applet frame) and the
+    // desktop shortcuts, which point at these: kept up to date with the icon at every launch
     APPLICATION->icons()->saveIcon(iconKey(), FS::PathCombine(gameRoot(), "icon.png"), "PNG");
+    // the .ico only Windows shortcuts use: only once one has been made
+    const QString shortcutIco = FS::PathCombine(gameRoot(), "icon.ico");
+    if (QFileInfo::exists(shortcutIco))
+        APPLICATION->icons()->saveIcon(iconKey(), shortcutIco, "ICO");
 
     // print a header
     {
@@ -960,15 +1012,19 @@ shared_qobject_ptr<LaunchTask> MinecraftInstance::createLaunchTask(AuthSessionPt
     }
 
     auto accounts = APPLICATION->accounts();
-    auto m_acct = accounts->getAccountByProfileName(session->player_name);
-
-    // authlib patch
-    if (m_acct->provider()->injectorEndpoint() != "")
+    MinecraftAccountPtr m_acct;
+    int accountRow = -1;
+    if(accounts->getAccountByProfileName(session->player_name, m_acct, accountRow) && m_acct && m_acct->provider())
     {
-        auto step = new InjectAuthlib(pptr, &m_injector);
-        step->setAuthServer(m_acct->provider()->injectorEndpoint().arg(localAuthServerPort));
-        step->setOfflineMode(!session->wants_online);
-        process->appendStep(step);
+        // authlib patch
+        auto injectorEndpoint = m_acct->provider()->injectorEndpoint();
+        if (!injectorEndpoint.isEmpty())
+        {
+            auto step = new InjectAuthlib(pptr, &m_injector);
+            step->setAuthServer(injectorEndpoint.arg(localAuthServerPort));
+            step->setOfflineMode(!session->wants_online);
+            process->appendStep(step);
+        }
     }
 
     {

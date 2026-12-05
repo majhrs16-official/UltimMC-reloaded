@@ -1,4 +1,5 @@
 #include "UpdateDialog.h"
+#include "ui/GuiUtil.h"
 #include "ui_UpdateDialog.h"
 #include <QDebug>
 #include "Application.h"
@@ -8,9 +9,11 @@
 #include "BuildConfig.h"
 #include "HoeDown.h"
 
-UpdateDialog::UpdateDialog(bool hasUpdate, QWidget *parent) : QDialog(parent), ui(new Ui::UpdateDialog)
+UpdateDialog::UpdateDialog(bool hasUpdate, QWidget *parent, const QString &target) : QDialog(parent), ui(new Ui::UpdateDialog), m_target(target)
 {
     ui->setupUi(this);
+    // no "What's this?" help here
+    setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
     if(hasUpdate)
     {
         ui->label->setText(tr("A new update is available!"));
@@ -23,11 +26,29 @@ UpdateDialog::UpdateDialog(bool hasUpdate, QWidget *parent) : QDialog(parent), u
     }
     ui->changelogBrowser->setHtml(tr("<center><h1>Loading changelog...</h1></center>"));
     loadChangelog();
-    restoreGeometry(QByteArray::fromBase64(APPLICATION->settings()->get("UpdateDialogGeometry").toByteArray()));
+    GuiUtil::restoreDialogGeometry(this, "UpdateDialogGeometry");
 }
 
 UpdateDialog::~UpdateDialog()
 {
+}
+
+void UpdateDialog::offerVariantMove(const QString &text)
+{
+    ui->variantCheck->setText(text);
+    ui->variantCheck->setChecked(true);
+    ui->variantCheck->setVisible(true);
+}
+
+void UpdateDialog::announceVariantMove(const QString &text)
+{
+    ui->variantLabel->setText(text);
+    ui->variantLabel->setVisible(true);
+}
+
+bool UpdateDialog::variantMoveAccepted() const
+{
+    return ui->variantCheck->isChecked();
 }
 
 void UpdateDialog::loadChangelog()
@@ -35,6 +56,11 @@ void UpdateDialog::loadChangelog()
     dljob = new NetJob("Changelog", APPLICATION->network());
     QString url;
     url = QString("https://api.github.com/repos/MultiMC/Launcher/compare/%1...develop").arg(BuildConfig.GIT_COMMIT);
+    if(m_target != "develop")
+    {
+        // updater v2 offers builds of any tier: compare with the one offered
+        url = QString("https://api.github.com/repos/MultiMC/Launcher/compare/%1...%2").arg(BuildConfig.GIT_COMMIT, m_target);
+    }
     m_changelogType = CHANGELOG_COMMITS;
     dljob->addNetAction(Net::Download::makeByteArray(QUrl(url), &changelogData));
     connect(dljob.get(), &NetJob::succeeded, this, &UpdateDialog::changelogLoaded);
@@ -166,6 +192,6 @@ void UpdateDialog::on_btnUpdateNow_clicked()
 
 void UpdateDialog::closeEvent(QCloseEvent* evt)
 {
-    APPLICATION->settings()->set("UpdateDialogGeometry", saveGeometry().toBase64());
+    GuiUtil::saveDialogGeometry(this, "UpdateDialogGeometry");
     QDialog::closeEvent(evt);
 }

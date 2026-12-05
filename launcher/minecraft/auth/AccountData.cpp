@@ -289,6 +289,7 @@ bool AccountData::resumeStateFromV2(QJsonObject data) {
     auto & profile = profiles[currentProfileIndex];
 
     type = AccountType::Mojang;
+    provider = AuthProviders::lookup("mojang");
     legacy = profile.legacy;
 
     minecraftProfile.id = profile.id;
@@ -458,6 +459,14 @@ QString AccountData::accountDisplayString() const {
             return "Invalid Account";
         }
     }
+}
+
+QString AccountData::gamerTag() const {
+    return xboxApiToken.extra["gtg"].toString();
+}
+
+QString AccountData::xid() const {
+    return xboxApiToken.extra["xid"].toString();
 }
 
 QString AccountData::lastError() const {

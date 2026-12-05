@@ -1,5 +1,6 @@
 #include "Application.h"
 #include "BuildConfig.h"
+#include "DesktopIntegration.h"
 
 #include "ui/MainWindow.h"
 #include "ui/InstanceWindow.h"
@@ -11,23 +12,23 @@
 #include "ui/pages/global/MinecraftPage.h"
 #include "ui/pages/global/JavaPage.h"
 #include "ui/pages/global/LanguagePage.h"
+#include "ui/pages/global/UpdatesPage.h"
+#include "ui/pages/global/AppearancePage.h"
 #include "ui/pages/global/ProxyPage.h"
 #include "ui/pages/global/ExternalToolsPage.h"
-#include "ui/pages/global/AccountListPage.h"
 #include "ui/pages/global/PasteEEPage.h"
 #include "ui/pages/global/CustomCommandsPage.h"
 
-#include "ui/themes/ITheme.h"
-#include "ui/themes/SystemTheme.h"
-#include "ui/themes/DarkTheme.h"
-#include "ui/themes/BrightTheme.h"
-#include "ui/themes/CustomTheme.h"
+#include "ui/themes/ThemeManager.h"
+#include "ui/themes/TitleBar.h"
 
 #include "ui/setupwizard/SetupWizard.h"
 #include "ui/setupwizard/LanguageWizardPage.h"
 #include "ui/setupwizard/JavaWizardPage.h"
-#include "ui/setupwizard/AnalyticsWizardPage.h"
+#include "ui/setupwizard/UpdatesWizardPage.h"
+#include "ui/setupwizard/ThemeWizardPage.h"
 
+#include "ui/dialogs/AccountsDialog.h"
 #include "ui/dialogs/CustomMessageBox.h"
 
 #include "ui/pagedialog/PageDialog.h"
@@ -40,6 +41,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QNetworkAccessManager>
+#include <QTimer>
 #include <QTranslator>
 #include <QLibraryInfo>
 #include <QList>
@@ -54,9 +56,14 @@
 #include "icons/IconList.h"
 #include "net/HttpMetaCache.h"
 
+#include "skins/CapeCache.h"
+#include "skins/SkinsModel.h"
+
 #include "java/JavaUtils.h"
 
-#include "updater/UpdateChecker.h"
+#include "updater/v2/Checker.h"
+#include "updater/v2/HeadlessUpdate.h"
+#include "updater/v2/SystemRequirements.h"
 
 #include "tools/JProfiler.h"
 #include "tools/JVisualVM.h"
@@ -74,12 +81,6 @@
 #include <FileSystem.h>
 #include <DesktopServices.h>
 #include <LocalPeer.h>
-
-#include <ganalytics.h>
-#include <sys.h>
-
-#include <Secrets.h>
-
 
 #if defined Q_OS_WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -119,45 +120,6 @@ void appDebugOutput(QtMsgType type, const QMessageLogContext &context, const QSt
     APPLICATION->logFile->flush();
     QTextStream(stderr) << out.toLocal8Bit();
     fflush(stderr);
-}
-
-QString getIdealPlatform(QString currentPlatform) {
-    auto info = Sys::getKernelInfo();
-    switch(info.kernelType) {
-        case Sys::KernelType::Darwin: {
-            if(info.kernelMajor >= 17) {
-                // macOS 10.13 or newer
-                return "osx64-5.15.2";
-            }
-            else {
-                // macOS 10.12 or older
-                return "osx64";
-            }
-        }
-        case Sys::KernelType::Windows: {
-            // FIXME: 5.15.2 is not stable on Windows, due to a large number of completely unpredictable and hard to reproduce issues
-            break;
-/*
-            if(info.kernelMajor == 6 && info.kernelMinor >= 1) {
-                // Windows 7
-                return "win32-5.15.2";
-            }
-            else if (info.kernelMajor > 6) {
-                // Above Windows 7
-                return "win32-5.15.2";
-            }
-            else {
-                // Below Windows 7
-                return "win32";
-            }
-*/
-        }
-        case Sys::KernelType::Undetermined:
-        case Sys::KernelType::Linux: {
-            break;
-        }
-    }
-    return currentPlatform;
 }
 
 }
@@ -264,6 +226,11 @@ Application::Application(int &argc, char **argv) : QApplication(argc, argv)
         // --alive
         parser.addSwitch("alive");
         parser.addDocumentation("alive", "Write a small '" + liveCheckFile + "' file after the launcher starts");
+        // --update
+        parser.addOption("update");
+        parser.addDocumentation("update", "Switch to the given tier (latest, testing, stable) and install its build, newer or older, without any window, and exit: "
+                                          "0 updated, 1 failed, 2 nothing to do, 3 not for this machine. "
+                                          "With --alive, only start and exit. For testing updates");
         // --import
         parser.addOption("import");
         parser.addShortOpt("import", 'I');
@@ -310,6 +277,7 @@ Application::Application(int &argc, char **argv) : QApplication(argc, argv)
         m_offlineName = args["name"].toString();
     }
     m_liveCheck = args["alive"].toBool();
+    m_headlessUpdateTier = args["update"].toString();
     m_zipToImport = args["import"].toUrl();
 
     QString origcwdPath = QDir::currentPath();
@@ -497,7 +465,9 @@ Application::Application(int &argc, char **argv) : QApplication(argc, argv)
      * If there is one, tell it what the user actually wanted to do and exit.
      * We want to initialize this before logging to avoid messing with the log of a potential already running copy.
      */
-    auto appID = ApplicationId::fromPathAndVersion(QDir::currentPath(), BuildConfig.printableVersionString());
+    // with the platform: switching variants installs the same build for another one, and the new
+    // process must not take the old one, still waiting for it to start, for itself
+    auto appID = ApplicationId::fromPathAndVersion(QDir::currentPath(), BuildConfig.printableVersionString() + " on " + BuildConfig.BUILD_PLATFORM);
     {
         // FIXME: you can run the same binaries with multiple data dirs and they won't clash. This could cause issues for updates.
         m_peerInstance = new LocalPeer(this, appID);
@@ -601,10 +571,21 @@ Application::Application(int &argc, char **argv) : QApplication(argc, argv)
         FS::updateTimestamp(m_rootPath);
 #endif
 
-        qDebug() << BuildConfig.LAUNCHER_DISPLAYNAME << ", (c) 2013-2023 " << BuildConfig.LAUNCHER_COPYRIGHT;
+        qDebug() << BuildConfig.LAUNCHER_DISPLAYNAME << ", (c) 2012-2026 " << BuildConfig.LAUNCHER_COPYRIGHT;
         qDebug() << "Version                    : " << BuildConfig.printableVersionString();
         qDebug() << "Git commit                 : " << BuildConfig.GIT_COMMIT;
         qDebug() << "Git refspec                : " << BuildConfig.GIT_REFSPEC;
+        {
+            auto system = SystemRequirements::detect();
+            qDebug() << "Operating system           : " << system.os << system.osVersion;
+            qDebug() << "Machine architecture       : " << system.machineArch;
+            qDebug() << "Launcher architecture      : " << system.launcherArch;
+            if(!system.glibc.isEmpty() || !system.glibcxx.isEmpty())
+            {
+                qDebug() << "glibc, GLIBCXX             : " << system.glibc << system.glibcxx;
+            }
+            qDebug() << "Qt version                 : " << system.qt;
+        }
         if (adjustedBy.size())
         {
             qDebug() << "Work dir before adjustment : " << origcwdPath;
@@ -658,13 +639,41 @@ Application::Application(int &argc, char **argv) : QApplication(argc, argv)
         m_settings.reset(new INISettingsObject(BuildConfig.LAUNCHER_CONFIGFILE, this));
         // Updates
         m_settings->registerSetting("AutoUpdate", true);
+        // Updater v2's tier: latest, testing or stable. Not the old channel setting, which
+        // develop users have and would put them on Latest. Empty until it is chosen (in the
+        // setup wizard, UpdatesWizardPage); until then it is Stable.
+        m_settings->registerSetting("UpdateTier", QString());
+        // Updater v2's variant the user chose to stay on or go back to; empty: none, the
+        // Launcher moves along `supersedes` (Design/UpdaterFormats.md)
+        m_settings->registerSetting("UpdateVariant", QString());
+        // the last build an automatic check said can't be installed here, so it's said once
+        m_settings->registerSetting("UpdateNotPossibleBuild", 0);
+        // updater v2's checks, to notice that they keep failing (UpdaterV2::CheckHistory):
+        // when one last got a verified answer, when they started failing, and how many have
+        // failed since (times in seconds since 1970, 0 for none)
+        m_settings->registerSetting("UpdateLastSuccess", 0);
+        m_settings->registerSetting("UpdateFailingSince", 0);
+        m_settings->registerSetting("UpdateFailedChecks", 0);
+        // when the deprecation notice for this installation's variant was last shown (seconds)
+        m_settings->registerSetting("UpdateDeprecationNotice", 0);
 
         // Theming
-        m_settings->registerSetting("IconTheme", QString("multimc"));
-        m_settings->registerSetting("ApplicationTheme", QString("system"));
+        m_settings->registerSetting("IconTheme", QString("pe_colored"));
+        // ThemeManager's; empty until chosen (in the setup wizard, ThemeWizardPage), then the
+        // defaults apply. Not the old ApplicationTheme, whose System was the platform's style.
+        m_settings->registerSetting("Theme", QString());
+        m_settings->registerSetting("ThemeStyle", QString());
+        m_settings->registerSetting("AccentSource", QString());
+        m_settings->registerSetting("AccentColor", QString());
 
         // Notifications
         m_settings->registerSetting("ShownNotifications", QString());
+        // questions with a "Don't ask again" (brought back by "Reset hidden notifications")
+        m_settings->registerSetting("ConfirmLogClear", true);
+
+        // Linux: this copy's entry in the applications menu (DesktopIntegration.h); off, the
+        // entry stays hidden, for the window icon
+        m_settings->registerSetting("ApplicationsMenuEntry", true);
 
         // Remembered state
         m_settings->registerSetting("LastUsedGroupForNewInstance", QString());
@@ -700,6 +709,9 @@ Application::Application(int &argc, char **argv) : QApplication(argc, argv)
         m_settings->registerSetting("InstanceDir", "instances");
         m_settings->registerSetting({"CentralModsDir", "ModsDir"}, "mods");
         m_settings->registerSetting("IconsDir", "icons");
+        // the icon key instances without an icon of their own show; empty: MultiMC's logo
+        m_settings->registerSetting("DefaultInstanceIcon", QString());
+        m_settings->registerSetting("SkinsDir", "skins");
 
         // Editors
         m_settings->registerSetting("JsonEditor", QString());
@@ -766,6 +778,8 @@ Application::Application(int &argc, char **argv) : QApplication(argc, argv)
         m_settings->registerSetting("TheCat", false);
 
         m_settings->registerSetting("InstSortMode", "Name");
+        // the main window's instance icons, in pixels (MainWindow's zoom)
+        m_settings->registerSetting("InstanceIconSize", 48);
         m_settings->registerSetting("SelectedInstance", QString());
 
         // Window state and geometry
@@ -783,28 +797,27 @@ Application::Application(int &argc, char **argv) : QApplication(argc, argv)
 
         m_settings->registerSetting("UpdateDialogGeometry", "");
 
+        m_settings->registerSetting("AccountsDialogGeometry", "");
+        m_settings->registerSetting("AccountsDialogSplitterState", "");
+
         // paste.ee API key
         m_settings->registerSetting("PasteEEAPIKey", "multimc");
-
-        if(!BuildConfig.ANALYTICS_ID.isEmpty())
-        {
-            // Analytics
-            m_settings->registerSetting("Analytics", true);
-            m_settings->registerSetting("AnalyticsSeen", 0);
-            m_settings->registerSetting("AnalyticsClientID", QString());
-        }
 
         // Init page provider
         {
             m_globalSettingsProvider = std::make_shared<GenericPageProvider>(tr("Settings"));
             m_globalSettingsProvider->addPage<LauncherPage>();
+            m_globalSettingsProvider->addPage<AppearancePage>();
+            if(BuildConfig.UPDATER_ENABLED)
+            {
+                m_globalSettingsProvider->addPage<UpdatesPage>();
+            }
             m_globalSettingsProvider->addPage<MinecraftPage>();
             m_globalSettingsProvider->addPage<JavaPage>();
             m_globalSettingsProvider->addPage<LanguagePage>();
             m_globalSettingsProvider->addPage<CustomCommandsPage>();
             m_globalSettingsProvider->addPage<ProxyPage>();
             m_globalSettingsProvider->addPage<ExternalToolsPage>();
-            m_globalSettingsProvider->addPage<AccountListPage>();
             m_globalSettingsProvider->addPage<PasteEEPage>();
         }
         qDebug() << "<> Settings loaded.";
@@ -838,10 +851,23 @@ Application::Application(int &argc, char **argv) : QApplication(argc, argv)
     // initialize the updater
     if(BuildConfig.UPDATER_ENABLED)
     {
-        auto platform = getIdealPlatform(BuildConfig.BUILD_PLATFORM);
-        auto channelUrl = BuildConfig.UPDATER_BASE + platform + "/channels.json";
-        qDebug() << "Initializing updater with platform: " << platform << " -- " << channelUrl;
-        m_updateChecker.reset(new UpdateChecker(m_network, channelUrl, BuildConfig.VERSION_BUILD));
+        UpdaterV2::Config config;
+        config.site = BuildConfig.FILES_MIRRORS.first();
+        config.rootKeys = BuildConfig.UPDATER_ROOT_KEYS;
+        config.floorKeys = BuildConfig.UPDATER_KEYS_FLOOR;
+        config.serialFloor = BuildConfig.UPDATER_SERIAL_FLOOR;
+        config.variant = BuildConfig.UPDATER_VARIANT;
+        config.currentBuild = BuildConfig.VERSION_BUILD;
+        // next to the Launcher's settings
+        config.statePath = QDir("updater").absoluteFilePath("state.json");
+        config.system = SystemRequirements::detect();
+        m_updaterV2.reset(new UpdaterV2::Checker(m_network, config));
+        auto setting = m_settings->getSetting("UpdateVariant");
+        m_updaterV2->setPreferredVariant(setting->get().toString());
+        connect(setting.get(), &Setting::SettingChanged, [&](const Setting &, QVariant value)
+        {
+            m_updaterV2->setPreferredVariant(value.toString());
+        });
         qDebug() << "<> Updater started.";
     }
 
@@ -860,6 +886,24 @@ Application::Application(int &argc, char **argv) : QApplication(argc, argv)
         {
             m_icons->directoryChanged(value.toString());
         });
+        auto defaultIcon = m_settings->getSetting("DefaultInstanceIcon");
+        m_icons->setDefaultIcon(defaultIcon->get().toString());
+        connect(defaultIcon.get(), &Setting::SettingChanged, [&](const Setting &, QVariant value)
+        {
+            m_icons->setDefaultIcon(value.toString());
+        });
+        // a renamed icon: the instances using it, and the default, follow it
+        connect(m_icons.get(), &IconList::iconRenamed, [&](QString oldKey, QString newKey)
+        {
+            for (int i = 0; m_instances && i < m_instances->count(); i++)
+            {
+                auto instance = m_instances->at(i);
+                if (instance->iconKey() == oldKey)
+                    instance->setIconKey(newKey);
+            }
+            if (m_settings->get("DefaultInstanceIcon").toString() == oldKey)
+                m_settings->set("DefaultInstanceIcon", newKey);
+        });
         qDebug() << "<> Instance icons intialized.";
     }
 
@@ -870,21 +914,28 @@ Application::Application(int &argc, char **argv) : QApplication(argc, argv)
         auto searchPaths = QIcon::themeSearchPaths();
         searchPaths.append("iconthemes");
         QIcon::setThemeSearchPaths(searchPaths);
+        // custom icon themes needn't have every icon (the mod platforms' logos, say), and
+        // often inherit from themes the launcher doesn't have: the rest come from ours
+        XdgIcon::setFallbackThemeName("multimc");
         qDebug() << "<> Icon themes initialized.";
     }
 
     // Initialize widget themes
     {
-        auto insertTheme = [this](ITheme * theme)
-        {
-            m_themes.insert(std::make_pair(theme->id(), std::unique_ptr<ITheme>(theme)));
-        };
-        auto darkTheme = new DarkTheme();
-        insertTheme(new SystemTheme());
-        insertTheme(darkTheme);
-        insertTheme(new BrightTheme());
-        insertTheme(new CustomTheme(darkTheme, "custom"));
+        m_themeManager.reset(new ThemeManager(m_settings));
+        installEventFilter(new TitleBarWatcher(this));
         qDebug() << "<> Widget themes initialized.";
+    }
+
+    // Skins
+    {
+        auto setting = APPLICATION->settings()->getSetting("SkinsDir");
+        m_skinsModel.reset(new SkinsModel(setting->get().toString()));
+        connect(setting.get(), &Setting::SettingChanged,[&](const Setting &, QVariant value)
+        {
+            m_skinsModel->directoryChanged(value.toString());
+        });
+        qDebug() << "<> Skins intialized.";
     }
 
     // initialize and load all instances
@@ -981,57 +1032,56 @@ Application::Application(int &argc, char **argv) : QApplication(argc, argv)
     {
         setIconTheme(settings()->get("IconTheme").toString());
         qDebug() << "<> Icon theme set.";
-        setApplicationTheme(settings()->get("ApplicationTheme").toString(), true);
+        m_themeManager->apply(m_themeManager->savedChoice());
         qDebug() << "<> Application theme set.";
     }
 
-    // Initialize analytics
-    /*
-    [this]()
+    if(!m_headlessUpdateTier.isEmpty())
     {
-        const int analyticsVersion = 2;
-        if(BuildConfig.ANALYTICS_ID.isEmpty())
-        {
-            return;
-        }
-
-        auto analyticsSetting = m_settings->getSetting("Analytics");
-        connect(analyticsSetting.get(), &Setting::SettingChanged, this, &Application::analyticsSettingChanged);
-        QString clientID = m_settings->get("AnalyticsClientID").toString();
-        if(clientID.isEmpty())
-        {
-            clientID = QUuid::createUuid().toString();
-            clientID.remove(QLatin1Char('{'));
-            clientID.remove(QLatin1Char('}'));
-            m_settings->set("AnalyticsClientID", clientID);
-        }
-        m_analytics = new GAnalytics(BuildConfig.ANALYTICS_ID, clientID, analyticsVersion, this);
-        m_analytics->setLogLevel(GAnalytics::Debug);
-        m_analytics->setAnonymizeIPs(true);
-        // FIXME: the ganalytics library has no idea about our fancy shared pointers...
-        m_analytics->setNetworkAccessManager(network().get());
-
-        if(m_settings->get("AnalyticsSeen").toInt() < m_analytics->version())
-        {
-            qDebug() << "Analytics info not seen by user yet (or old version).";
-            return;
-        }
-        if(!m_settings->get("Analytics").toBool())
-        {
-            qDebug() << "Analytics disabled by user.";
-            return;
-        }
-
-        m_analytics->enable();
-        qDebug() << "<> Initialized analytics with tid" << BuildConfig.ANALYTICS_ID;
-    }();
-    */
-
+        startHeadlessUpdate();
+        return;
+    }
+    // Linux: this copy's applications menu entry and icon, which also give the windows their
+    // icon (DesktopIntegration.h)
+    DesktopIntegration::update(m_rootPath, m_settings->get("ApplicationsMenuEntry").toBool());
     if(createSetupWizard())
     {
         return;
     }
     performMainStartupAction();
+}
+
+void Application::startHeadlessUpdate()
+{
+    if(m_liveCheck)
+    {
+        // Restarted by the installer of a headless update: having started is all it waits
+        // for. It also checks that this process still runs (LiveCheck::waitFor, every 250 ms),
+        // so stay a while before exiting.
+        qDebug() << "Update (headless): started with --alive, exiting in 5 seconds";
+        m_status = Application::Initialized;
+        QTimer::singleShot(5000, this, []() { QCoreApplication::exit(0); });
+        return;
+    }
+    UpdaterV2::Tier tier;
+    if(!UpdaterV2::parseTier(m_headlessUpdateTier, tier))
+    {
+        std::cerr << "Update (headless): unknown tier " << m_headlessUpdateTier.toStdString() << std::endl;
+        m_status = Application::Failed;
+        return;
+    }
+    if(!m_updaterV2)
+    {
+        // a build that can't update itself: exactly what this mode must catch
+        qWarning() << "Update (headless): this build can't update itself (BuildConfig.UPDATER_ENABLED is false)";
+        std::cerr << "Update (headless): this build can't update itself" << std::endl;
+        m_status = Application::Failed;
+        return;
+    }
+    m_status = Application::Initialized;
+    auto update = new UpdaterV2::HeadlessUpdate(m_updaterV2.get(), m_network, BuildConfig.FILES_MIRRORS.first(), root(), tier, this);
+    // once the event loop runs, so that exiting works even when the check ends right away
+    QTimer::singleShot(0, update, &UpdaterV2::HeadlessUpdate::start);
 }
 
 bool Application::createSetupWizard()
@@ -1053,29 +1103,18 @@ bool Application::createSetupWizard()
         }
         return false;
     }();
-    bool analyticsRequired = [&]()
-    {
-        if(!m_analytics) {
-            return false;
-        }
-        if(BuildConfig.ANALYTICS_ID.isEmpty()) {
-            return false;
-        }
-        if (!settings()->get("Analytics").toBool()) {
-            return false;
-        }
-        if (settings()->get("AnalyticsSeen").toInt() < analytics()->version()) {
-            return true;
-        }
-        return false;
-    }();
     bool languageRequired = [&]()
     {
         if (settings()->get("Language").toString().isEmpty())
             return true;
         return false;
     }();
-    bool wizardRequired = javaRequired || analyticsRequired || languageRequired;
+    // updater v2's tier, until it is chosen; existing installs choose once too
+    bool updatesRequired = BuildConfig.UPDATER_ENABLED && settings()->get("UpdateTier").toString().isEmpty();
+
+    // the theme, until it is chosen; existing installs choose once too
+    bool themeRequired = !m_themeManager->themeChosen();
+    bool wizardRequired = javaRequired || languageRequired || updatesRequired || themeRequired;
 
     if(wizardRequired)
     {
@@ -1084,13 +1123,17 @@ bool Application::createSetupWizard()
         {
             m_setupWizard->addPage(new LanguageWizardPage(m_setupWizard));
         }
+        if (themeRequired)
+        {
+            m_setupWizard->addPage(new ThemeWizardPage(m_setupWizard));
+        }
+        if (updatesRequired)
+        {
+            m_setupWizard->addPage(new UpdatesWizardPage(m_setupWizard));
+        }
         if (javaRequired)
         {
             m_setupWizard->addPage(new JavaWizardPage(m_setupWizard));
-        }
-        if(analyticsRequired)
-        {
-            m_setupWizard->addPage(new AnalyticsWizardPage(m_setupWizard));
         }
         connect(m_setupWizard, &QDialog::finished, this, &Application::setupWizardFinished);
         m_setupWizard->show();
@@ -1133,8 +1176,8 @@ void Application::performMainStartupAction()
 
             if(!m_profileToUse.isEmpty())
             {
-                accountToUse = accounts()->getAccountByProfileName(m_profileToUse);
-                if(!accountToUse) {
+                int dummyRow;
+                if(!accounts()->getAccountByProfileName(m_profileToUse, accountToUse, dummyRow)) {
                     return;
                 }
                 qDebug() << "   Launching with account" << m_profileToUse;
@@ -1239,8 +1282,8 @@ void Application::messageReceived(const QByteArray& message)
 
         MinecraftAccountPtr accountObject;
         if(!profile.isEmpty()) {
-            accountObject = accounts()->getAccountByProfileName(profile);
-            if(!accountObject) {
+            int dummyRow;
+            if(!accounts()->getAccountByProfileName(profile, accountObject, dummyRow)) {
                 qWarning() << "Launch command requires the specified profile to be valid. " << profile << "does not resolve to any account.";
                 return;
             }
@@ -1261,22 +1304,6 @@ void Application::messageReceived(const QByteArray& message)
     }
 }
 
-void Application::analyticsSettingChanged(const Setting&, QVariant value)
-{
-    if(!m_analytics)
-        return;
-    bool enabled = value.toBool();
-    if(enabled)
-    {
-        qDebug() << "Analytics enabled by user.";
-    }
-    else
-    {
-        qDebug() << "Analytics disabled by user.";
-    }
-    m_analytics->enable(enabled);
-}
-
 std::shared_ptr<TranslationsModel> Application::translations()
 {
     return m_translations;
@@ -1291,36 +1318,14 @@ std::shared_ptr<JavaInstallList> Application::javalist()
     return m_javalist;
 }
 
-std::vector<ITheme *> Application::getValidApplicationThemes()
-{
-    std::vector<ITheme *> ret;
-    auto iter = m_themes.cbegin();
-    while (iter != m_themes.cend())
-    {
-        ret.push_back((*iter).second.get());
-        iter++;
-    }
-    return ret;
-}
-
-void Application::setApplicationTheme(const QString& name, bool initial)
-{
-    auto systemPalette = qApp->palette();
-    auto themeIter = m_themes.find(name);
-    if(themeIter != m_themes.end())
-    {
-        auto & theme = (*themeIter).second;
-        theme->apply(initial);
-    }
-    else
-    {
-        qWarning() << "Tried to set invalid theme:" << name;
-    }
-}
-
 void Application::setIconTheme(const QString& name)
 {
     XdgIcon::setThemeName(name);
+    // icons load again from the new theme when they are painted next
+    for(auto widget: QApplication::allWidgets())
+    {
+        widget->update();
+    }
 }
 
 QIcon Application::getThemedIcon(const QString& name)
@@ -1336,7 +1341,7 @@ bool Application::openJsonEditor(const QString &filename)
     const QString file = QDir::current().absoluteFilePath(filename);
     if (m_settings->get("JsonEditor").toString().isEmpty())
     {
-        return DesktopServices::openUrl(QUrl::fromLocalFile(file));
+        return DesktopServices::openFile(file);
     }
     else
     {
@@ -1522,6 +1527,13 @@ void Application::ShowGlobalSettings(class QWidget* parent, QString open_page)
     emit globalSettingsClosed();
 }
 
+void Application::ShowAccountsDialog(class QWidget* parent)
+{
+    AccountsDialog dialog(parent);
+    dialog.exec();
+}
+
+
 MainWindow* Application::showMainWindow(bool minimized)
 {
     if(m_mainWindow)
@@ -1544,64 +1556,10 @@ MainWindow* Application::showMainWindow(bool minimized)
             m_mainWindow->show();
         }
 
-        m_mainWindow->checkInstancePathForProblems();
+        QTimer::singleShot(0, m_mainWindow, &MainWindow::startupChecks);
         connect(this, &Application::updateAllowedChanged, m_mainWindow, &MainWindow::updatesAllowedChanged);
         connect(m_mainWindow, &MainWindow::isClosing, this, &Application::on_windowClose);
         m_openWindows++;
-    }
-    // FIXME: move this somewhere else...
-    if(m_analytics)
-    {
-        auto windowSize = m_mainWindow->size();
-        auto sizeString = QString("%1x%2").arg(windowSize.width()).arg(windowSize.height());
-        qDebug() << "Viewport size" << sizeString;
-        m_analytics->setViewportSize(sizeString);
-        /*
-         * cm1 = java min heap [MB]
-         * cm2 = java max heap [MB]
-         * cm3 = system RAM [MB]
-         *
-         * cd1 = java version
-         * cd2 = java architecture
-         * cd3 = system architecture
-         * cd4 = CPU architecture
-         */
-        QVariantMap customValues;
-        int min = m_settings->get("MinMemAlloc").toInt();
-        int max = m_settings->get("MaxMemAlloc").toInt();
-        if(min < max)
-        {
-            customValues["cm1"] = min;
-            customValues["cm2"] = max;
-        }
-        else
-        {
-            customValues["cm1"] = max;
-            customValues["cm2"] = min;
-        }
-
-        constexpr uint64_t Mega = 1024ull * 1024ull;
-        int ramSize = int(Sys::getSystemRam() / Mega);
-        qDebug() << "RAM size is" << ramSize << "MB";
-        customValues["cm3"] = ramSize;
-
-        customValues["cd1"] = m_settings->get("JavaVersion");
-        customValues["cd2"] = m_settings->get("JavaArchitecture");
-        customValues["cd3"] = Sys::isSystem64bit() ? "64":"32";
-        customValues["cd4"] = Sys::isCPU64bit() ? "64":"32";
-        auto kernelInfo = Sys::getKernelInfo();
-        customValues["cd5"] = kernelInfo.kernelName;
-        customValues["cd6"] = kernelInfo.kernelVersion;
-        auto distInfo = Sys::getDistributionInfo();
-        if(!distInfo.distributionName.isEmpty())
-        {
-            customValues["cd7"] = distInfo.distributionName;
-        }
-        if(!distInfo.distributionVersion.isEmpty())
-        {
-            customValues["cd8"] = distInfo.distributionVersion;
-        }
-        m_analytics->sendScreenView("Main Window", customValues);
     }
     return m_mainWindow;
 }
@@ -1662,7 +1620,7 @@ void Application::on_windowClose()
 }
 
 QString Application::msaClientId() const {
-    return Secrets::getMSAClientID('-');
+    return BuildConfig.MSA_CLIENT_ID;
 }
 
 void Application::updateProxySettings(QString proxyTypeStr, QString addr, int port, QString user, QString password)
@@ -1743,6 +1701,15 @@ shared_qobject_ptr<Meta::Index> Application::metadataIndex()
         m_metadataIndex.reset(new Meta::Index());
     }
     return m_metadataIndex;
+}
+
+shared_qobject_ptr<CapeCache> Application::capeCache()
+{
+    if (!m_capeCache)
+    {
+        m_capeCache.reset(new CapeCache(this));
+    }
+    return m_capeCache;
 }
 
 QString Application::getJarsPath()

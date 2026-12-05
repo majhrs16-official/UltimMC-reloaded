@@ -66,6 +66,11 @@ struct AccountData {
     //! userName for Mojang accounts, gamertag for MSA
     QString accountDisplayString() const;
 
+    //! gamertag for MSA
+    QString gamerTag() const;
+
+    QString xid() const;
+
     //! Only valid for Mojang accounts. MSA does not preserve this information
     QString userName() const;
 
