@@ -13,10 +13,11 @@ Base upstream: MultiMC `develop` (`b56ab2eb`, 2026-11-19)
 ## Instalación
 
 1. Descarga `UltimMC-linux-x64.zip`.
-2. Descomprímelo en la carpeta que prefieras.
-3. Ejecuta el lanzador:
+2. Descomprímelo en la carpeta que prefieras. Se creará una carpeta `UltimMC`.
+3. Entra en la carpeta y ejecuta el lanzador:
 
    ```bash
+   cd UltimMC
    ./MultiMC
    ```
 
